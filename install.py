@@ -38,6 +38,50 @@ def _find_sd_repo() -> Path:
     return downloads / "src/stable-diffusion.cpp"
 
 
+# Modules at the repo root that plugins import (see the defensive import at
+# the top of each plugin). Checkout layouts either symlink the plugins back to
+# this directory or get these files copied in beside them.
+SHARED_MODULES = ("hfhub.py", "uihelpers.py", "dibr.py")
+
+
+def _link_shared_modules(dst_dir: Path, dry_run: bool = False) -> None:
+    """Expose the shared modules to a checkout whose plugins are symlinked.
+
+    A stale symlink pointing at a moved checkout is replaced, so a relocated
+    repo keeps loading instead of failing on a missing import.
+    """
+    for name in SHARED_MODULES:
+        src = PLUGINS_DIR / name
+        if not src.is_file():
+            continue
+        dst = dst_dir / name
+        if dst.is_symlink() or dst.exists():
+            try:
+                current = dst.resolve()
+            except OSError:
+                current = None
+            if current == src.resolve():
+                continue
+            if dst.is_symlink() or dst.is_file():
+                if dry_run:
+                    _log_info(f"Would replace stale {name} link")
+                    continue
+                try:
+                    dst.unlink()
+                except OSError:
+                    _log_warn(f"Could not replace {dst}")
+                    continue
+            else:
+                continue
+        if dry_run:
+            _log_info(f"Would symlink {name}")
+            continue
+        try:
+            os.symlink(src, dst)
+        except OSError as e:
+            _log_warn(f"Could not link {name}: {e}")
+
+
 PLUGIN_DEPS = {
     "bgremove": {
         "pip": ["numpy<2.5", "numba>=0.66.0", "backgroundremover"],
@@ -723,16 +767,17 @@ def copy_plugin(src: Path, dst_dir: Path, dry_run: bool = False) -> bool:
                 shutil.copytree(src_locale, dst_locale)
             except OSError as e:
                 _log_warn(f"Could not copy locale directory: {e}")
-        # Copy the shared huggingface_hub helper so plugins that import it
-        # can find it even when installed by copy (symlinked installs resolve
-        # to the repo root instead).
-        src_hfhub = PLUGINS_DIR / "hfhub.py"
-        dst_hfhub = dst / "hfhub.py"
-        if src_hfhub.is_file() and not dst_hfhub.exists():
-            try:
-                shutil.copy2(src_hfhub, dst_hfhub)
-            except OSError as e:
-                _log_warn(f"Could not copy shared hfhub.py: {e}")
+        # Copy the shared huggingface_hub and dialog helper modules so plugins
+        # that import them can find them even when installed by copy
+        # (symlinked installs resolve to the repo root instead).
+        for shared in SHARED_MODULES:
+            src_shared = PLUGINS_DIR / shared
+            dst_shared = dst / shared
+            if src_shared.is_file() and not dst_shared.exists():
+                try:
+                    shutil.copy2(src_shared, dst_shared)
+                except OSError as e:
+                    _log_warn(f"Could not copy shared {shared}: {e}")
         _log_ok(src.name)
         return True
     except OSError as e:
@@ -752,6 +797,9 @@ def _uninstall_plugins(plugins: list[Path], dest: Path) -> None:
             if dst.is_symlink() or dst.is_file():
                 dst.unlink()
             else:
+                # A symlinked checkout shares modules (hfhub, uihelpers,
+                # dibr) with other plugins in the repo, so remove only the
+                # plugin directory, never the shared files beside it.
                 shutil.rmtree(dst)
             _log_ok(f"{plugin.name} removed")
         except OSError as e:
@@ -874,6 +922,11 @@ def main(argv: list[str] | None = None) -> None:
             continue
         _log_warn(f"symlink failed for {plugin.name}, copying instead")
         copy_plugin(plugin, dest, dry_run=dry_run)
+
+    # Symlinked plugins import the shared modules from the repo root; link
+    # them beside the plugins too so a moved checkout keeps working.
+    if plugins:
+        _link_shared_modules(dest, dry_run=dry_run)
 
     # Summary
     print()

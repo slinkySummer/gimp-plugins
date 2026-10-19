@@ -50,6 +50,22 @@ gettext.textdomain(PLUGIN_NAME)
 def _(message): return gettext.gettext(message)
 def N_(message): return message
 
+# Shared dialog/keyboard helpers live at the repo root; they are found when
+# running from a checkout or a symlinked install, or copied beside the plugin
+# by install.py.
+try:
+    import uihelpers
+except ImportError:
+    # os.path.abspath keeps the symlink location, so a checkout that moved
+    # since install still resolves to the copy sitting beside the plugin;
+    # realpath covers a plugin copied directly into the repo checkout.
+    for _dir in (os.path.dirname(os.path.realpath(__file__)),
+                 os.path.dirname(os.path.abspath(__file__))):
+        if _dir not in sys.path:
+            sys.path.insert(0, _dir)
+        sys.path.insert(0, os.path.dirname(_dir))
+    import uihelpers
+
 # Model path defaults. Windows has no HOME env var, so resolve the user
 # profile explicitly; these are editable defaults shown in the dialog.
 HOME_PATH = os.environ.get('HOME') or str(Path.home())
@@ -243,6 +259,8 @@ def aiedit_func(procedure, run_mode, image, drawables, config, data):
 
         # Widget storage for preset load/save
         widgets = {}
+        # Widgets in visual order, for the Tab / Shift+Tab focus chain
+        focus_chain = [preset_combo, save_btn, rename_btn, delete_btn]
 
         def add_file_row(label_text, prop_name, default, tooltip):
             nonlocal row
@@ -255,6 +273,7 @@ def aiedit_func(procedure, run_mode, image, drawables, config, data):
             entry.set_valign(Gtk.Align.CENTER)
             label.set_mnemonic_widget(entry)
             widgets[prop_name] = entry
+            focus_chain.append(entry)
 
             def on_entry_changed(e, pn=prop_name):
                 config.set_property(pn, e.get_text())
@@ -309,6 +328,7 @@ def aiedit_func(procedure, run_mode, image, drawables, config, data):
                     widget.connect("changed", on_changed)
                 widget.set_tooltip_text(tooltip)
                 label.set_mnemonic_widget(widget)
+                focus_chain.append(widget)
                 hbox.pack_start(label, False, False, 0)
                 hbox.pack_start(widget, False, False, 0)
             grid.attach(hbox, 0, row, 2, 1)
@@ -363,6 +383,7 @@ def aiedit_func(procedure, run_mode, image, drawables, config, data):
         current_mode = config.get_property("edit-mode") or default_mode
         mode_combo.set_active(0 if current_mode == "img2img" else 1)
         widgets["edit-mode"] = mode_combo
+        focus_chain.append(mode_combo)
 
         def on_mode_changed(cb):
             active = cb.get_active()
@@ -382,6 +403,7 @@ def aiedit_func(procedure, run_mode, image, drawables, config, data):
         use_selection_check.set_hexpand(True)
         use_selection_check.set_halign(Gtk.Align.START)
         widgets["use-selection"] = use_selection_check
+        focus_chain.append(use_selection_check)
 
         def on_use_selection_toggled(cb):
             config.set_property("use-selection", cb.get_active())
@@ -424,15 +446,7 @@ def aiedit_func(procedure, run_mode, image, drawables, config, data):
 
         text_view.get_buffer().connect("changed", on_text_changed)
         prompt_label.set_mnemonic_widget(text_view)
-
-        # Ctrl+Enter submits the dialog, plain Enter inserts a newline
-        def on_text_view_key(view, event, dlg):
-            if event.keyval == Gdk.KEY_Return and (event.state & Gdk.ModifierType.CONTROL_MASK):
-                dlg.response(Gtk.ResponseType.OK)
-                return True
-            return False
-
-        text_view.connect("key-press-event", on_text_view_key, dialog)
+        focus_chain.append(text_view)
 
         scrolled.add(text_view)
         grid.attach(prompt_label, 0, row, 1, 1)
@@ -680,6 +694,9 @@ def aiedit_func(procedure, run_mode, image, drawables, config, data):
         delete_btn.connect("clicked", on_delete_preset)
 
         dialog.show_all()
+        # Ctrl+Enter submits, Tab / Shift+Tab cycle fields, and the prompt
+        # takes focus at launch (see uihelpers.wire_text_dialog).
+        uihelpers.wire_text_dialog(dialog, [text_view], focus_chain)
         response = dialog.run()
         dialog.destroy()
         # gtk_widget_destroy() only queues the window teardown. Flush it now,

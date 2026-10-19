@@ -198,10 +198,42 @@ output_path = temp_dir / f"gimp_<name>_output_{os.getpid()}.png"
   downloads if nothing else matched. `hfhub.download_file()` runs
   `hf_hub_download` in a worker thread with progress polling. depthmap wires
   its `find_depth_models()` disk scan as the `local_search` callback.
-- `install.py` copies the shared `hfhub.py` beside each copied plugin so
-  plugins find it regardless of symlink vs. copy install.
+- `install.py` copies the shared `hfhub.py` and `uihelpers.py` beside each
+  copied plugin so plugins find them regardless of symlink vs. copy install.
 - `dibr.py` is pure numpy + PIL (backward-mapping would smear depth edges, so it
   forward-maps with a z-buffer, then directionally fills disocclusion holes).
+
+---
+
+## Shared Dialog UI Behavior (`uihelpers.py`)
+
+Every custom `Gtk.Dialog` in the plugins (aiedit, aiimage, sd-server, depthmap,
+texture3d) uses the shared **`uihelpers.py` at the repo root**:
+
+- `wire_text_dialog(dialog, text_views, focus_chain)` — call it **after**
+  `dialog.show_all()` and before `dialog.run()`. It installs:
+  - Ctrl+Enter submit from any field (GTK's own `GtkDialog` binding would
+    otherwise consume Ctrl+Enter to "move focus"),
+  - Tab / Shift+Tab that visits `focus_chain` in visual order (a multi-line
+    `Gtk.TextView` would otherwise insert a tab character),
+  - initial focus on `focus_chain[0]` (the prompt).
+- `submit_on_ctrl_enter(dialog)` — for dialogs without a text prompt.
+
+`focus_chain` lists the inputs in the order they appear on screen. Remember to
+append every input widget (entries, spin buttons, combos, check buttons,
+combo/text views); a widget missing from the list is skipped by Tab.
+
+GTK 3 quirks the helper works around: `Gtk.Container.set_focus_chain()` is only
+honoured when it matches child (scan) order, `set_focus()` on a mapped dialog
+re-runs GTK's focus settling and focuses the first entry, and a `key-press-event`
+handler that returns `None` stops further handlers for that key.
+
+Plugins import it with the same defensive pattern as `hfhub` (see
+`depthmap.py`): try `import uihelpers`, and on `ImportError` add the plugin
+directory (via `abspath`, i.e. the original symlink location) and its parent
+to `sys.path`. That covers all three layouts: symlinked into `plug-ins/`,
+copied by `install.py` (which puts `uihelpers.py` beside the script), and a
+checkout that was moved after symlinking.
 
 ---
 

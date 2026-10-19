@@ -49,6 +49,22 @@ gettext.textdomain(PLUGIN_NAME)
 def _(message): return gettext.gettext(message)
 def N_(message): return message
 
+# Shared dialog/keyboard helpers live at the repo root; they are found when
+# running from a checkout or a symlinked install, or copied beside the plugin
+# by install.py.
+try:
+    import uihelpers
+except ImportError:
+    # os.path.abspath keeps the symlink location, so a checkout that moved
+    # since install still resolves to the copy sitting beside the plugin;
+    # realpath covers a plugin copied directly into the repo checkout.
+    for _dir in (os.path.dirname(os.path.realpath(__file__)),
+                 os.path.dirname(os.path.abspath(__file__))):
+        if _dir not in sys.path:
+            sys.path.insert(0, _dir)
+        sys.path.insert(0, os.path.dirname(_dir))
+    import uihelpers
+
 # Model path defaults. Windows has no HOME env var, so resolve the user
 # profile explicitly; these are editable defaults shown in the dialog.
 HOME_PATH = os.environ.get('HOME') or str(Path.home())
@@ -160,6 +176,8 @@ def aiimage_func(procedure, run_mode, image, drawables, config, data):
 
         # Widget storage for preset load/save
         widgets = {}
+        # Widgets in visual order, for the Tab / Shift+Tab focus chain
+        focus_chain = [preset_combo, save_btn, rename_btn, delete_btn]
 
         def add_file_row(label_text, prop_name, default, tooltip=None):
             nonlocal row
@@ -175,6 +193,7 @@ def aiimage_func(procedure, run_mode, image, drawables, config, data):
                 label.set_tooltip_text(tooltip)
                 entry.set_tooltip_text(tooltip)
             widgets[prop_name] = entry
+            focus_chain.append(entry)
 
             def on_entry_changed(e, pn=prop_name):
                 config.set_property(pn, e.get_text())
@@ -200,6 +219,7 @@ def aiimage_func(procedure, run_mode, image, drawables, config, data):
                 label.set_tooltip_text(tooltip)
                 spin.set_tooltip_text(tooltip)
             widgets[prop_name] = spin
+            focus_chain.append(spin)
 
             def on_spin_changed(s, pn=prop_name):
                 config.set_property(pn, s.get_value_as_int())
@@ -225,6 +245,7 @@ def aiimage_func(procedure, run_mode, image, drawables, config, data):
                 label.set_tooltip_text(tooltip)
                 spin.set_tooltip_text(tooltip)
             widgets[prop_name] = spin
+            focus_chain.append(spin)
 
             def on_spin_changed(s, pn=prop_name):
                 config.set_property(pn, s.get_value())
@@ -294,14 +315,7 @@ def aiimage_func(procedure, run_mode, image, drawables, config, data):
         prompt_label.set_tooltip_text(prompt_tooltip)
         text_view.set_tooltip_text(prompt_tooltip)
 
-        # Ctrl+Enter submits the dialog
-        def on_text_view_key(view, event, dlg):
-            if event.keyval == Gdk.KEY_Return and (event.state & Gdk.ModifierType.CONTROL_MASK):
-                dlg.response(Gtk.ResponseType.OK)
-                return True
-            return False
-
-        text_view.connect("key-press-event", on_text_view_key, dialog)
+        focus_chain.append(text_view)
 
         scrolled.add(text_view)
         grid.attach(prompt_label, 0, row, 1, 1)
@@ -529,6 +543,9 @@ def aiimage_func(procedure, run_mode, image, drawables, config, data):
         delete_btn.connect("clicked", on_delete_preset)
 
         dialog.show_all()
+        # Ctrl+Enter submits, Tab / Shift+Tab cycle fields, and the
+        # prompt takes focus at launch (uihelpers.wire_text_dialog).
+        uihelpers.wire_text_dialog(dialog, [text_view], focus_chain)
         response = dialog.run()
         dialog.destroy()
         # gtk_widget_destroy() only queues the teardown; flush it so the dead

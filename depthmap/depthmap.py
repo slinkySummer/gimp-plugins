@@ -66,6 +66,22 @@ gettext.textdomain(PLUGIN_NAME)
 def _(message): return gettext.gettext(message)
 def N_(message): return message
 
+# Shared dialog/keyboard helpers live at the repo root; they are found when
+# running from a checkout or a symlinked install, or copied beside the plugin
+# by install.py.
+try:
+    import uihelpers
+except ImportError:
+    # os.path.abspath keeps the symlink location, so a checkout that moved
+    # since install still resolves to the copy sitting beside the plugin;
+    # realpath covers a plugin copied directly into the repo checkout.
+    for _dir in (os.path.dirname(os.path.realpath(__file__)),
+                 os.path.dirname(os.path.abspath(__file__))):
+        if _dir not in sys.path:
+            sys.path.insert(0, _dir)
+        sys.path.insert(0, os.path.dirname(_dir))
+    import uihelpers
+
 # ---------------------------------------------------------------------------
 # Model configuration (Depth Anything V2, official depth-anything-v2 package)
 # ---------------------------------------------------------------------------
@@ -536,7 +552,9 @@ def depthmap_dialog(config):
     config.set_property("invert", invert_check.get_active())
     config.set_property("export_3d", export_check.get_active())
 
+    uihelpers.submit_on_ctrl_enter(dialog)
     dialog.show_all()
+    variant_combo.grab_focus()
     response = dialog.run()
     dialog.destroy()
     display = Gdk.Display.get_default()
@@ -772,7 +790,9 @@ def stereo_dialog(config):
     config.set_property("stereo_output",
                         output_combo.get_active_id() or "side_by_side")
 
+    uihelpers.submit_on_ctrl_enter(dialog)
     dialog.show_all()
+    variant_combo.grab_focus()
     response = dialog.run()
     dialog.destroy()
     display = Gdk.Display.get_default()

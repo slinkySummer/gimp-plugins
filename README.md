@@ -78,6 +78,21 @@ ln -srf sd-server ~/.config/GIMP/3.2/plug-ins/
 # install additional plugins the same way
 ```
 
+The plugins import shared modules from the repo root: `uihelpers.py` for all
+of them, `hfhub.py` where models are resolved, and depthmap's `dibr.py`
+(already inside its own directory). Symlink the repo-root ones next to the
+plugins too, otherwise Python cannot find them and GIMP silently disables the
+plugin:
+
+```shell
+ln -sfr uihelpers.py hfhub.py ~/.config/GIMP/3.2/plug-ins/
+```
+
+`python install.py` does this for you, and it repairs links left pointing at a
+moved checkout. If plugins stop appearing after moving the repo, re-run the
+installer; if a plugin that failed to load earlier keeps not showing up,
+remove `~/.config/GIMP/3.2/pluginrc` so GIMP re-queries its plug-ins.
+
 ## Plugin architecture
 
 Every plugin follows the same pattern:
@@ -90,6 +105,12 @@ export layer as temp PNG → process (CLI or ML) → load result → new layer
 plugin that needs to locate/download model checkpoints — `resolve_model()`
 checks the HF cache, adopts local disk models into it, then downloads. See
 [AGENTS.md](AGENTS.md) for the full architecture guide and development notes.
+
+**Shared `uihelpers.py`** (repo root): keyboard/focus behavior for the custom
+dialogs — `wire_text_dialog()` makes Ctrl+Enter submit from any field, Tab and
+Shift+Tab move between input fields in visual order, and the prompt is focused
+when the dialog opens. `submit_on_ctrl_enter()` adds Ctrl+Enter submit to
+dialogs without a prompt.
 
 ### SD Server
 

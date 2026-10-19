@@ -47,6 +47,22 @@ gettext.textdomain(PLUGIN_NAME)
 def _(message): return gettext.gettext(message)
 def N_(message): return message
 
+# Shared dialog/keyboard helpers live at the repo root; they are found when
+# running from a checkout or a symlinked install, or copied beside the plugin
+# by install.py.
+try:
+    import uihelpers
+except ImportError:
+    # os.path.abspath keeps the symlink location, so a checkout that moved
+    # since install still resolves to the copy sitting beside the plugin;
+    # realpath covers a plugin copied directly into the repo checkout.
+    for _dir in (os.path.dirname(os.path.realpath(__file__)),
+                 os.path.dirname(os.path.abspath(__file__))):
+        if _dir not in sys.path:
+            sys.path.insert(0, _dir)
+        sys.path.insert(0, os.path.dirname(_dir))
+    import uihelpers
+
 # Default SD server URL
 DEFAULT_SERVER_URL = "http://127.0.0.1:1234"
 
@@ -159,6 +175,8 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
         dialog.get_content_area().add(grid)
 
         row = 0
+        # Widgets in visual order, for the Tab / Shift+Tab focus chain
+        focus_chain = []
 
         # --- Server URL ---
         server_label = Gtk.Label.new_with_mnemonic(_("_Server:"))
@@ -175,6 +193,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("server-url", e.get_text())
 
         server_entry.connect("changed", on_server_changed)
+        focus_chain.append(server_entry)
         grid.attach(server_label, 0, row, 1, 1)
         grid.attach(server_entry, 1, row, 1, 1)
         row += 1
@@ -259,6 +278,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("generate-new", cb.get_active())
 
         generate_label.connect("toggled", on_generate_changed)
+        focus_chain.append(generate_label)
         grid.attach(generate_label, 0, row, 2, 1)
         row += 1
 
@@ -277,6 +297,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("use-selection", cb.get_active())
 
         use_selection_check.connect("toggled", on_use_selection_changed)
+        focus_chain.append(use_selection_check)
         grid.attach(use_selection_check, 0, row, 2, 1)
         row += 1
 
@@ -325,6 +346,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
                 ref_list.add(row_widget)
                 check.connect("toggled",
                               lambda *a: _update_ref_numbers())
+                focus_chain.append(check)
                 layer_rows.append((layer.get_id(), check, num_label))
 
         multi_layer_hint = Gtk.Label(label="")
@@ -358,6 +380,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             _apply_multi_layer_defaults()
 
         multi_layer_check.connect("toggled", on_multi_layer_changed)
+        focus_chain.append(multi_layer_check)
         multi_layer_check.set_active(
             config.get_property("multi-layer") or False
         )
@@ -389,6 +412,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("width", s.get_value_as_int())
 
         width_spin.connect("value-changed", on_width_changed)
+        focus_chain.append(width_spin)
         width_height_hbox.pack_start(width_label, False, False, 0)
         width_height_hbox.pack_start(width_spin, False, False, 0)
 
@@ -408,6 +432,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("height", s.get_value_as_int())
 
         height_spin.connect("value-changed", on_height_changed)
+        focus_chain.append(height_spin)
         width_height_hbox.pack_start(height_label, False, False, 0)
         width_height_hbox.pack_start(height_spin, False, False, 0)
 
@@ -433,6 +458,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("steps", s.get_value_as_int())
 
         steps_spin.connect("value-changed", on_steps_changed)
+        focus_chain.append(steps_spin)
         steps_guidance_hbox.pack_start(steps_label, False, False, 0)
         steps_guidance_hbox.pack_start(steps_spin, False, False, 0)
 
@@ -452,6 +478,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("cfg-scale", s.get_value())
 
         cfg_spin.connect("value-changed", on_cfg_changed)
+        focus_chain.append(cfg_spin)
         steps_guidance_hbox.pack_start(cfg_label, False, False, 0)
         steps_guidance_hbox.pack_start(cfg_spin, False, False, 0)
 
@@ -477,6 +504,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("seed", s.get_value_as_int())
 
         seed_spin.connect("value-changed", on_seed_changed)
+        focus_chain.append(seed_spin)
         seed_denoise_hbox.pack_start(seed_label, False, False, 0)
         seed_denoise_hbox.pack_start(seed_spin, False, False, 0)
 
@@ -496,6 +524,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("denoising-strength", s.get_value())
 
         denoise_spin.connect("value-changed", on_denoise_changed)
+        focus_chain.append(denoise_spin)
         seed_denoise_hbox.pack_start(denoise_label, False, False, 0)
         seed_denoise_hbox.pack_start(denoise_spin, False, False, 0)
 
@@ -529,6 +558,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
             config.set_property("sampler-name", cb.get_active_text())
 
         sampler_combo.connect("changed", on_sampler_changed)
+        focus_chain.append(sampler_combo)
         grid.attach(sampler_label, 0, row, 1, 1)
         grid.attach(sampler_combo, 1, row, 1, 1)
         row += 1
@@ -560,14 +590,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
         text_view.get_buffer().connect("changed", on_text_changed)
         prompt_label.set_mnemonic_widget(text_view)
 
-        def on_text_view_key(view, event, dlg):
-            if (event.keyval == Gdk.KEY_Return and
-                    (event.state & Gdk.ModifierType.CONTROL_MASK)):
-                dlg.response(Gtk.ResponseType.OK)
-                return True
-            return False
-
-        text_view.connect("key-press-event", on_text_view_key, dialog)
+        focus_chain.append(text_view)
 
         scrolled.add(text_view)
         grid.attach(prompt_label, 0, row, 1, 1)
@@ -601,14 +624,7 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
         neg_text_view.get_buffer().connect("changed", on_neg_text_changed)
         neg_label.set_mnemonic_widget(neg_text_view)
 
-        def on_neg_text_view_key(view, event, dlg):
-            if (event.keyval == Gdk.KEY_Return and
-                    (event.state & Gdk.ModifierType.CONTROL_MASK)):
-                dlg.response(Gtk.ResponseType.OK)
-                return True
-            return False
-
-        neg_text_view.connect("key-press-event", on_neg_text_view_key, dialog)
+        focus_chain.append(neg_text_view)
 
         neg_scrolled.add(neg_text_view)
         grid.attach(neg_label, 0, row, 1, 1)
@@ -618,6 +634,9 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
         multi_defaults_ready[0] = True
         _apply_multi_layer_defaults()
         dialog.show_all()
+        # Ctrl+Enter submits, Tab / Shift+Tab cycle fields, and the
+        # prompt takes focus at launch (uihelpers.wire_text_dialog).
+        uihelpers.wire_text_dialog(dialog, [text_view, neg_text_view], focus_chain)
         response = dialog.run()
         if response == Gtk.ResponseType.OK:
             selected_ids = [str(lid) for lid, check, _nl in layer_rows
