@@ -78,6 +78,57 @@ def _fetch_capabilities(server_url):
         return None
 
 
+def _post_with_progress(url, payload, timeout=600, message=None,
+                        offset=0.0, scale=1.0):
+    """POST `payload` while relaying the server's sampling progress to the
+    GIMP progress bar.
+
+    The generation request is synchronous and the server cannot stream
+    progress back on it, so `/sdapi/v1/progress` is polled from a worker
+    thread meanwhile. `offset`/`scale` map the 0..1 server progress into the
+    caller's share of a larger progress range.
+    """
+    import requests
+    import threading
+    import time
+
+    if message:
+        Gimp.progress_set_text(message)
+
+    progress_url = url.rsplit("/", 1)[0] + "/progress"
+    stop = threading.Event()
+
+    def poll():
+        session = requests.Session()
+        while not stop.is_set():
+            try:
+                resp = session.get(progress_url,
+                                   params={"skip_current_image": "true"},
+                                   timeout=5)
+                if resp.ok:
+                    data = resp.json()
+                    state = data.get("state") or {}
+                    if state.get("job"):
+                        value = data.get("progress") or 0.0
+                        Gimp.progress_update(
+                            offset + min(1.0, max(0.0, value)) * scale
+                        )
+            except Exception:
+                pass
+            stop.wait(0.25)
+        session.close()
+
+    poller = threading.Thread(target=poll, daemon=True)
+    poller.start()
+    try:
+        response = requests.post(url, json=payload, timeout=timeout)
+    finally:
+        stop.set()
+        poller.join(timeout=2)
+    response.raise_for_status()
+    return response
+
+
 def export_selection_mask(image, path):
     """Export the current selection (marching ants or quick mask) as a
     full-canvas grayscale PNG mask at `path`. White marks the selected region,
@@ -559,8 +610,32 @@ def sd_server_func(procedure, run_mode, image, drawables, config, data):
 
         sampler_combo.connect("changed", on_sampler_changed)
         focus_chain.append(sampler_combo)
-        grid.attach(sampler_label, 0, row, 1, 1)
-        grid.attach(sampler_combo, 1, row, 1, 1)
+
+        # --- Batch count (same line, right of the sampler) ---
+        batch_label = Gtk.Label.new_with_mnemonic(_("_Batch:"))
+        batch_label.set_halign(Gtk.Align.START)
+        batch_label.set_hexpand(False)
+        batch_adj = Gtk.Adjustment(
+            value=config.get_property("batch-count") or 1,
+            lower=1, upper=32, step_increment=1, page_increment=4
+        )
+        batch_spin = Gtk.SpinButton(adjustment=batch_adj)
+        batch_spin.set_valign(Gtk.Align.CENTER)
+        batch_spin.set_tooltip_text(_("Number of images to generate per run (1–32). Each result is added to the image, or opened in its own tab when generating a new image."))
+        batch_label.set_mnemonic_widget(batch_spin)
+
+        def on_batch_changed(s):
+            config.set_property("batch-count", s.get_value_as_int())
+
+        batch_spin.connect("value-changed", on_batch_changed)
+        focus_chain.append(batch_spin)
+
+        sampler_hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sampler_hbox.pack_start(sampler_label, False, False, 0)
+        sampler_hbox.pack_start(sampler_combo, True, True, 0)
+        sampler_hbox.pack_start(batch_label, False, False, 0)
+        sampler_hbox.pack_start(batch_spin, False, False, 0)
+        grid.attach(sampler_hbox, 0, row, 2, 1)
         row += 1
 
         # --- Prompt ---
@@ -675,15 +750,20 @@ def _generate_new(procedure, run_mode, image, config):
     negative_prompt = config.get_property("negative-prompt") or ""
     seed = config.get_property("seed")
     sampler = config.get_property("sampler-name") or "euler"
+    batch = max(1, config.get_property("batch-count") or 1)
 
-    output_path = None
+    output_paths = []
+
+    if batch > 1:
+        gen_message = _("Generating %d images via SD server...") % batch
+    else:
+        gen_message = _("Generating image via SD server...")
 
     try:
         temp_dir = Path(tempfile.gettempdir())
-        output_path = temp_dir / f"gimp_sdserver_{os.getpid()}.png"
 
-        Gimp.progress_init(_("Generating image via SD server..."))
-        Gimp.progress_pulse()
+        Gimp.progress_init(gen_message)
+        Gimp.progress_update(0.0)
 
         payload = {
             "prompt": prompt,
@@ -691,6 +771,7 @@ def _generate_new(procedure, run_mode, image, config):
             "width": width,
             "height": height,
             "cfg_scale": cfg_scale,
+            "batch_size": batch,
         }
         if negative_prompt:
             payload["negative_prompt"] = negative_prompt
@@ -699,13 +780,11 @@ def _generate_new(procedure, run_mode, image, config):
         if sampler:
             payload["sampler_name"] = sampler
 
-        import requests
-        response = requests.post(
-            f"{server_url}/sdapi/v1/txt2img",
-            json=payload,
-            timeout=600,
+        response = _post_with_progress(
+            f"{server_url}/sdapi/v1/txt2img", payload,
+            message=gen_message,
+            scale=0.95,
         )
-        response.raise_for_status()
         data = response.json()
 
         if not data.get("images"):
@@ -715,20 +794,57 @@ def _generate_new(procedure, run_mode, image, config):
         import base64
         from PIL import Image
 
-        image_data = Image.open(
-            io.BytesIO(base64.b64decode(data["images"][0]))
-        )
-        image_data.save(str(output_path))
+        # Open the first result in a new display, then append the rest as
+        # layers of that display's image (topmost first, so image 1 of the
+        # batch stays on top).
+        imported_image = None
+        for i, encoded in enumerate(data["images"]):
+            image_data = Image.open(
+                io.BytesIO(base64.b64decode(encoded))
+            )
+            path = temp_dir / f"gimp_sdserver_{os.getpid()}_{i}.png"
+            image_data.save(str(path))
 
-        Gimp.progress_set_text(_("Loading generated image..."))
+            Gimp.progress_set_text(
+                _("Loading generated image %d of %d...")
+                % (i + 1, len(data["images"]))
+            )
 
-        imported_image = Gimp.file_load(
-            run_mode, Gio.File.new_for_path(str(output_path))
-        )
-        if not imported_image:
-            raise RuntimeError("Failed to load generated image")
+            loaded = Gimp.file_load(
+                run_mode, Gio.File.new_for_path(str(path))
+            )
+            if not loaded:
+                raise RuntimeError("Failed to load generated image")
+            if imported_image is None:
+                imported_image = loaded
+                Gimp.progress_set_text(_("Opening generated image..."))
+                Gimp.Display.new(imported_image)
+                continue
 
-        Gimp.Display.new(imported_image)
+            source_layer = loaded.get_layers()[0]
+            if (source_layer.get_width() != imported_image.get_width() or
+                    source_layer.get_height() != imported_image.get_height()):
+                source_layer.scale(
+                    imported_image.get_width(),
+                    imported_image.get_height(), True
+                )
+            new_layer = Gimp.Layer.new(
+                imported_image,
+                _("SD Server %d") % (i + 1),
+                source_layer.get_width(),
+                source_layer.get_height(),
+                Gimp.ImageType.RGBA_IMAGE,
+                100.0,
+                Gimp.LayerMode.NORMAL
+            )
+            imported_image.insert_layer(new_layer, None, 0)
+            paste_layer_aligned(imported_image, new_layer, source_layer)
+            Gimp.Image.delete(loaded)
+            output_paths.append(path)
+            os.remove(path)
+            Gimp.progress_update(
+                0.95 + 0.05 * (i + 1) / len(data["images"])
+            )
 
     except Exception as e:
         Gimp.message(_("Error: %s") % e)
@@ -737,8 +853,9 @@ def _generate_new(procedure, run_mode, image, config):
         )
 
     finally:
-        if output_path and output_path.exists():
-            os.remove(output_path)
+        for path in output_paths:
+            if path.exists():
+                os.remove(path)
 
     return procedure.new_return_values(Gimp.PDBStatusType.SUCCESS, GLib.Error())
 
@@ -753,6 +870,7 @@ def _edit_layer(procedure, run_mode, image, drawables, config):
     denoising = config.get_property("denoising-strength") or 0.75
     seed = config.get_property("seed")
     sampler = config.get_property("sampler-name") or "euler"
+    batch = max(1, config.get_property("batch-count") or 1)
 
     multi_layer = config.get_property("multi-layer") or False
     if multi_layer:
@@ -774,7 +892,7 @@ def _edit_layer(procedure, run_mode, image, drawables, config):
 
     drawable = drawables[0]
     input_path = None
-    output_path = None
+    output_paths = []
     mask_path = None
 
     # Check server capabilities to pick the right endpoint
@@ -794,9 +912,9 @@ def _edit_layer(procedure, run_mode, image, drawables, config):
     try:
         temp_dir = Path(tempfile.gettempdir())
         input_path = temp_dir / f"gimp_sdserver_input_{os.getpid()}.png"
-        output_path = temp_dir / f"gimp_sdserver_output_{os.getpid()}.png"
 
         Gimp.progress_init(_("Saving layer for editing..."))
+        Gimp.progress_update(0.0)
 
         Gimp.file_save(
             Gimp.RunMode.NONINTERACTIVE,
@@ -805,11 +923,8 @@ def _edit_layer(procedure, run_mode, image, drawables, config):
             None
         )
 
-        Gimp.progress_set_text(_("Sending to SD server for editing..."))
+        Gimp.progress_update(0.05)
 
-        Gimp.progress_pulse()
-
-        import requests
         import base64
         from PIL import Image
         import io
@@ -864,6 +979,7 @@ def _edit_layer(procedure, run_mode, image, drawables, config):
                 "denoising_strength": denoising,
                 "steps": steps,
                 "cfg_scale": cfg_scale,
+                "batch_size": batch,
             }
             if seed is not None and seed >= 0:
                 payload["seed"] = seed
@@ -877,6 +993,7 @@ def _edit_layer(procedure, run_mode, image, drawables, config):
                 "steps": steps,
                 "cfg_scale": cfg_scale,
                 "denoising_strength": denoising,
+                "batch_size": batch,
             }
         if negative_prompt:
             payload["negative_prompt"] = negative_prompt
@@ -892,57 +1009,75 @@ def _edit_layer(procedure, run_mode, image, drawables, config):
         payload["width"] = image.get_width()
         payload["height"] = image.get_height()
 
-        response = requests.post(
-            f"{server_url}/sdapi/v1/img2img",
-            json=payload,
-            timeout=600,
+        if batch > 1:
+            edit_message = _("Sending %d images to SD server for editing...") % batch
+        else:
+            edit_message = _("Sending to SD server for editing...")
+
+        response = _post_with_progress(
+            f"{server_url}/sdapi/v1/img2img", payload,
+            message=edit_message,
+            offset=0.05, scale=0.9,
         )
-        response.raise_for_status()
         data = response.json()
         if not data.get("images"):
             raise RuntimeError("No images in API response")
-        image_data = Image.open(
-            io.BytesIO(base64.b64decode(data["images"][0]))
-        )
-        image_data.save(str(output_path))
 
-        Gimp.progress_set_text(_("Loading edited image..."))
+        # Add every batch result as a layer above the edited one, topmost
+        # first, so image 1 of the batch ends up on top.
+        imported_images = []
+        destination = drawables[0].get_parent()
+        insert_pos = image.get_item_position(drawables[0])
+        for i, encoded in enumerate(data["images"]):
+            path = temp_dir / (
+                f"gimp_sdserver_output_{os.getpid()}_{i}.png"
+            )
+            image_data = Image.open(io.BytesIO(base64.b64decode(encoded)))
+            image_data.save(str(path))
+            output_paths.append(path)
 
-        imported_image = Gimp.file_load(
-            run_mode, Gio.File.new_for_path(str(output_path))
-        )
-        if not imported_image:
-            raise RuntimeError("Failed to load edited image")
+            Gimp.progress_set_text(
+                _("Loading edited image %d of %d...")
+                % (i + 1, len(data["images"]))
+            )
 
-        new_layer = imported_image.get_layers()[0]
-        layer_type = Gimp.ImageType.RGBA_IMAGE
+            loaded = Gimp.file_load(
+                run_mode, Gio.File.new_for_path(str(path))
+            )
+            if not loaded:
+                raise RuntimeError("Failed to load edited image")
+            imported_images.append(loaded)
+            os.remove(path)
 
-        final_layer = Gimp.Layer.new(
-            image,
-            _("SD Server Edit"),
-            new_layer.get_width(),
-            new_layer.get_height(),
-            layer_type,
-            100.0,
-            Gimp.LayerMode.NORMAL
-        )
+            source_layer = loaded.get_layers()[0]
+            layer_type = Gimp.ImageType.RGBA_IMAGE
 
-        drawable = drawables[0]
-        image.insert_layer(
-            final_layer, drawable.get_parent(),
-            image.get_item_position(drawable)
-        )
+            final_layer = Gimp.Layer.new(
+                image,
+                _("SD Server Edit"),
+                source_layer.get_width(),
+                source_layer.get_height(),
+                layer_type,
+                100.0,
+                Gimp.LayerMode.NORMAL
+            )
 
-        Gimp.progress_set_text(_("Transferring layer data..."))
+            image.insert_layer(final_layer, destination, insert_pos)
 
-        paste_layer_aligned(image, final_layer, new_layer)
+            Gimp.progress_set_text(_("Transferring layer data..."))
 
-        Gimp.Image.delete(imported_image)
+            paste_layer_aligned(image, final_layer, source_layer)
 
-        final_layer.set_name(_("SD Server"))
-        final_layer.set_visible(True)
-        drawable.set_visible(False)
-        image.active_layer = final_layer
+            final_layer.set_name(_("SD Server"))
+            final_layer.set_visible(True)
+            if i == 0:
+                drawables[0].set_visible(False)
+            image.active_layer = final_layer
+
+        for loaded in imported_images:
+            Gimp.Image.delete(loaded)
+
+        Gimp.progress_set_text(_("Resizing image..."))
         image.resize_to_layers()
 
     except Exception as e:
@@ -954,8 +1089,9 @@ def _edit_layer(procedure, run_mode, image, drawables, config):
     finally:
         if input_path and input_path.exists():
             os.remove(input_path)
-        if output_path and output_path.exists():
-            os.remove(output_path)
+        for path in output_paths:
+            if path.exists():
+                os.remove(path)
         if mask_path and mask_path.exists():
             os.remove(mask_path)
 
@@ -1064,6 +1200,12 @@ class SDServer(Gimp.PlugIn):
             "sampler-name", _("_Sampler"),
             _("Sampler method (euler, heun, dpm++2m, lcm, etc.)"),
             "euler", GObject.ParamFlags.READWRITE,
+        )
+        # Batch count
+        procedure.add_int_argument(
+            "batch-count", _("_Batch"),
+            _("Number of images to generate per run"),
+            1, 32, 1, GObject.ParamFlags.READWRITE,
         )
         # Denoising strength
         procedure.add_double_argument(
