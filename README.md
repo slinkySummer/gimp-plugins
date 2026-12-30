@@ -118,7 +118,6 @@ The SD Server plugin connects to a running `sd-server` instance from [stable-dif
 
 - **txt2img** — generate new images from a text prompt
 - **img2img** — edit the current layer using a diffusion model
-- **Batch** — generate several candidates per run (set the Batch field next to the sampler); extra results become layers of the result so you can compare and keep the best
 - **Reference-based editing** — Qwen Image 2.1, Kontext, Boogu, Z-Image models (uses `extra_images` for reference conditioning)
 
 Start the server first [read their docs for more info](https://github.com/leejet/stable-diffusion.cpp/tree/master/docs), then use these plugins from GIMP:
@@ -144,7 +143,6 @@ The plugin auto-detects the served model and available features via `/sdcpp/v1/c
 | `/sdapi/v1/txt2img` | Text-to-image generation |
 | `/sdapi/v1/img2img` | Image-to-image / reference editing |
 | `/sdcpp/v1/capabilities` | Model & feature detection |
-| `/sdapi/v1/progress` | Sampling progress for the GIMP progress bar (optional; servers without it just show activity) |
 
 **OpenAI-compatible servers.** The plugin can also connect to any OpenAI-compatible `/v1/images/generations` endpoint (not just `sd-server`) — just point the Server URL field to any compatible API.
 
